@@ -80,3 +80,28 @@ def test_system_rv(params):
     )
     calc = np.sum(radial_velocity(system)(time), 1)
     assert_allclose(calc * Rsun_day_2_m_s, expected)
+
+
+@pytest.mark.parametrize(
+    "occ_kwargs",
+    [
+        {"theta": 0.4},
+        {"theta": 0.4, "r": 0.1, "x": 0.3, "y": 0.1, "z": 1.0},
+    ],
+)
+def test_surface_rv_amplitude_invariance(occ_kwargs):
+    y = Ylm({(0, 0): 5.0, (1, 1): 0.5, (2, -1): 0.2})
+    common = {"u": (0.2, 0.3), "period": 10.0, "inc": 1.0, "obl": 0.3}
+
+    s_norm = Surface(y=y, normalize=True, **common)
+    s_unnorm = Surface(y=y, normalize=False, **common)
+    s_amp1 = Surface(y=y, amplitude=1.0, normalize=False, **common)
+    s_amp5 = Surface(y=y, amplitude=5.0, normalize=False, **common)
+
+    rv_norm = surface_radial_velocity(s_norm, **occ_kwargs)
+    rv_unnorm = surface_radial_velocity(s_unnorm, **occ_kwargs)
+    rv_amp1 = surface_radial_velocity(s_amp1, **occ_kwargs)
+    rv_amp5 = surface_radial_velocity(s_amp5, **occ_kwargs)
+
+    assert_allclose(rv_norm, rv_unnorm)
+    assert_allclose(rv_amp5, rv_amp1)
