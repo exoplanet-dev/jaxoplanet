@@ -234,6 +234,10 @@ def _p_integral_impl(
     fourbr_safe = jnp.where(degenerate, 1.0, fourbr)
     k2 = jnp.where(degenerate, 2.0, onembmr2 / fourbr_safe)
     k2c = jnp.clip(k2, 0.0, 1.0)
+    # k^2 < 1 strictly on the outside branch, so where it rounds to 1 we round it down
+    # instead; otherwise 1 - k^2 sin^2(theta) below cancels to 0 at a node with
+    # sin^2(theta) = 1. The inside branch never uses k^2
+    k2c = jnp.where(k2c < 1, k2c, 1 - jnp.finfo(jnp.result_type(b)).epsneg)
     k = zero_safe_sqrt(k2c)
 
     # The k^2 tangents only matter on the outside branch; the k^2 = 0 gate keeps
@@ -345,8 +349,13 @@ def quad_nodes(order: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def kite_area(a: Array, b: Array, c: Array) -> Array:
+    # Sort with a select rather than min / max: at a tie, min / max pass on the
+    # average of the two tangents, which loses the second derivative in their
+    # difference; a select passes on one of them, and the area polynomial is
+    # symmetric, so either order gives exact derivatives
     def sort2(a: Array, b: Array) -> tuple[Array, Array]:
-        return jnp.minimum(a, b), jnp.maximum(a, b)
+        swap = a > b
+        return jnp.where(swap, b, a), jnp.where(swap, a, b)
 
     a, b = sort2(a, b)
     b, c = sort2(b, c)
