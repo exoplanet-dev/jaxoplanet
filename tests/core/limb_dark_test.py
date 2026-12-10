@@ -125,6 +125,46 @@ def test_second_derivatives(u, r):
                 assert_allclose(H, hessians[0])
 
 
+def test_finite_one_ulp_outside_inner_contact():
+    """One float step outside b = 1 - r, k^2 can round to exactly 1, which used to
+    give an infinite flux and a NaN gradient for some r"""
+    if not jax.config.jax_enable_x64:  # type: ignore
+        pytest.skip("requires float64")
+    u = np.array([0.4, 0.26])
+    # the first three failed on the error-map grid; the rest is a dense sweep
+    r = np.concatenate([[0.76, 0.14, 0.41], np.linspace(0.01, 0.99, 2000)])
+    b = np.nextafter(1 - r, 2.0)
+    flux = jax.jit(jax.vmap(light_curve, in_axes=(None, 0, 0)))(u, b, r)
+    assert np.all(np.isfinite(flux))
+    grad = jax.jit(
+        jax.vmap(jax.grad(light_curve, argnums=(1, 2)), in_axes=(None, 0, 0))
+    )(u, b, r)
+    assert np.all(np.isfinite(np.stack(grad)))
+
+
+@pytest.mark.parametrize("b, r", [(1.0, 0.1), (0.6321, 1.0), (0.3, 0.3), (1.0, 1.0)])
+def test_second_derivatives_at_ties(b, r):
+    """At b = 1, r = 1, or b = r two of the kite-area side lengths are equal; the
+    sort there must not average the tangents, or the Hessian is wrong. The first
+    derivatives are correct on both sides of a tie, so central differences of the
+    gradient give a reference"""
+    if not jax.config.jax_enable_x64:  # type: ignore
+        pytest.skip("requires float64")
+    u = np.array([0.4, 0.26])
+
+    def f(x):
+        return light_curve(u, x[0], x[1])
+
+    x = np.array([b, r])
+    H = np.asarray(jax.hessian(f)(x))
+    grad = jax.grad(f)
+    h = 1e-6
+    expect = np.stack(
+        [(grad(x + h * e) - grad(x - h * e)) / (2 * h) for e in np.eye(2)]
+    )
+    np.testing.assert_allclose(H, expect, rtol=1e-6, atol=1e-8)
+
+
 # Gradients (d/db, d/dr) of the quadratic (u = [0.4, 0.26]) light curve close to the
 # contact points, where the derivative is a sum of terms that each diverge like
 # 1 / sqrt(distance to contact). Reference values from an independent float
