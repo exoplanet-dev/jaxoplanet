@@ -223,6 +223,7 @@ def test_keplerian_body_coordinates_orbitize(time, system):
             else:
                 mass = float(body.mass)
 
+            # orbitize >= 4 also returns the true anomaly
             ra_orb, dec_orb, rv_orb_body = kepler.calc_orbit(
                 time_np,
                 float(body.semimajor) / constants.au,
@@ -235,7 +236,7 @@ def test_keplerian_body_coordinates_orbitize(time, system):
                 Mstar,
                 mass,
                 tau_ref_epoch=ref_epoch,
-            )
+            )[:3]
             rv_orb += rv_orb_body
 
             x, y, _z = body.relative_position(time)
