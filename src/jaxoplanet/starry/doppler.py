@@ -165,7 +165,7 @@ def surface_radial_velocity(
 
     intensity = (p_yu.tosparse() @ design_matrix_p[0:n_deg]) * norm
 
-    return surface.amplitude * rv * norm / intensity
+    return rv * norm / intensity
 
 
 def radial_velocity(system, order=20):
