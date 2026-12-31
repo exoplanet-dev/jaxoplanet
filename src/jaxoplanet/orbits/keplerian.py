@@ -304,14 +304,13 @@ class OrbitalBody(eqx.Module):
         else:
             assert self.sin_omega_peri is not None
             assert self.cos_omega_peri is not None
-            opsw = 1 + self.sin_omega_peri
-            E0 = 2 * jnp.arctan2(
-                jnp.sqrt(1 - self.eccentricity) * self.cos_omega_peri,
-                jnp.sqrt(1 + self.eccentricity) * opsw,
+            ome2 = 1 - self.eccentricity**2
+            E0 = jnp.arctan2(
+                jnp.sqrt(ome2) * self.cos_omega_peri,
+                self.eccentricity + self.sin_omega_peri,
             )
             M0 = E0 - self.eccentricity * jnp.sin(E0)
 
-            ome2 = 1 - self.eccentricity**2
             incl_factor = (1 + self.eccentricity * self.sin_omega_peri) / ome2
 
         # Handle inclined orbits
