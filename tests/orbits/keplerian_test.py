@@ -419,3 +419,194 @@ def test_body_vmap(func, in_axes, out_axes, args):
     result1 = vmap_sys.body_vmap(func, in_axes=in_axes, out_axes=out_axes)(*args)
     result2 = no_vmap_sys.body_vmap(func, in_axes=in_axes, out_axes=out_axes)(*args)
     assert_pytree_allclose(result1, result2)
+
+
+@pytest.mark.parametrize("eccentricity", [0.0, 0.2, 0.8])
+@pytest.mark.parametrize("use_time_peri", [False, True])
+def test_keplerian_apastron_transit_sin_cos(eccentricity, use_time_peri):
+    period = 6.27
+    ref_time = 1.5
+
+    def make_body(e, s, c):
+        kwargs = {
+            "period": period,
+            "impact_param": 0.4,
+            "eccentricity": e,
+            "sin_omega_peri": s,
+            "cos_omega_peri": c,
+        }
+        if use_time_peri:
+            kwargs["time_peri"] = ref_time
+        else:
+            kwargs["time_transit"] = ref_time
+        return System(Central(mass=1.0, radius=1.0)).add_body(**kwargs).bodies[0]
+
+    e0 = jnp.asarray(eccentricity)
+    s0 = jnp.asarray(-1.0)
+    c0 = jnp.asarray(0.0)
+    body = make_body(e0, s0, c0)
+
+    assert_allclose(body.time_ref, -0.5 * period)
+    if use_time_peri:
+        assert_allclose(body.time_transit, ref_time + 0.5 * period)
+    else:
+        assert_allclose(body.time_peri, ref_time - 0.5 * period)
+
+    x, y, z = body.relative_position(body.time_transit)
+    assert_allclose(jnp.sqrt(x**2 + y**2) / body.central.radius, body.impact_param)
+    assert z > 0
+
+    def target_time(e, s, c):
+        b = make_body(e, s, c)
+        return b.time_transit if use_time_peri else b.time_peri
+
+    de, ds, dc = jax.grad(target_time, argnums=(0, 1, 2))(e0, s0, c0)
+    expected_dc = (
+        period / (2 * jnp.pi) * (1 + eccentricity) ** 1.5 / jnp.sqrt(1 - eccentricity)
+    )
+    if use_time_peri:
+        expected_dc = -expected_dc
+
+    assert jnp.all(jnp.isfinite(jnp.array([de, ds, dc])))
+    assert_allclose(de, 0.0, atol=1e-6)
+    assert_allclose(ds, 0.0, atol=1e-6)
+    assert_allclose(dc, expected_dc)
+
+
+def test_keplerian_apastron_transit_float32_accuracy():
+    with jax.enable_x64(True):
+
+        def make_body(omega, e, dtype):
+            return (
+                System(Central(mass=dtype(1.0), radius=dtype(1.0)))
+                .add_body(
+                    period=dtype(6.27),
+                    time_transit=dtype(0.0),
+                    impact_param=dtype(0.3),
+                    eccentricity=e,
+                    omega_peri=omega,
+                )
+                .bodies[0]
+            )
+
+        def time_peri(omega, e, dtype):
+            return make_body(omega, e, dtype).time_peri
+
+        def rv_at_times(omega, e, dtype):
+            t = jnp.linspace(dtype(-3.0), dtype(3.0), 7)
+            return jnp.sum(make_body(omega, e, dtype).radial_velocity(t))
+
+        for degrees in (
+            -0.3,
+            -0.1,
+            -0.03,
+            -0.01,
+            -0.001,
+            0.0,
+            0.001,
+            0.01,
+            0.03,
+            0.1,
+            0.3,
+        ):
+            omega = np.radians(-90.0 + degrees)
+            e32, e64 = jnp.float32(0.2), jnp.float64(0.2)
+            w32, w64 = jnp.float32(omega), jnp.float64(omega)
+
+            t32 = time_peri(w32, e32, jnp.float32)
+            t64 = time_peri(w64, e64, jnp.float64)
+            if degrees != 0.0:
+                assert_allclose(t32, jnp.float32(t64), atol=1e-5, rtol=1e-5)
+            else:
+                # float32(-pi/2) and float64(-pi/2) lie on opposite sides of -pi/2,
+                # so time_peri agrees modulo period while derivatives match directly.
+                phase32 = 2 * jnp.pi * t32 / jnp.float32(6.27)
+                phase64 = 2 * jnp.pi * t64 / jnp.float64(6.27)
+                assert_allclose(
+                    jnp.sin(phase32), jnp.float32(jnp.sin(phase64)), atol=1e-5
+                )
+                assert_allclose(
+                    jnp.cos(phase32), jnp.float32(jnp.cos(phase64)), atol=1e-5
+                )
+
+            gw32, ge32 = jax.grad(time_peri, argnums=(0, 1))(w32, e32, jnp.float32)
+            gw64, ge64 = jax.grad(time_peri, argnums=(0, 1))(w64, e64, jnp.float64)
+            assert_allclose(gw32, jnp.float32(gw64), atol=1e-4, rtol=1e-4)
+            assert_allclose(ge32, jnp.float32(ge64), atol=1e-4, rtol=1e-4)
+
+            grv32 = jax.grad(rv_at_times, argnums=0)(w32, e32, jnp.float32)
+            grv64 = jax.grad(rv_at_times, argnums=0)(w64, e64, jnp.float64)
+            assert_allclose(grv32, jnp.float32(grv64), atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("eccentricity", [0.0, 0.2, 0.9])
+def test_keplerian_apastron_analytical_derivatives(eccentricity):
+    period = 6.27
+
+    def time_peri(params):
+        omega, e = params
+        return (
+            System(Central(mass=1.0, radius=1.0))
+            .add_body(
+                period=period,
+                time_transit=0.0,
+                eccentricity=e,
+                omega_peri=omega,
+            )
+            .bodies[0]
+            .time_peri
+        )
+
+    params = jnp.array([-0.5 * jnp.pi, eccentricity])
+    grad = jax.grad(time_peri)(params)
+    hess = jax.hessian(time_peri)(params)
+
+    expected_domega = (
+        period / (2 * jnp.pi) * (1 + eccentricity) ** 1.5 / jnp.sqrt(1 - eccentricity)
+    )
+    assert jnp.all(jnp.isfinite(grad))
+    assert jnp.all(jnp.isfinite(hess))
+    assert_allclose(grad[0], expected_domega)
+    assert_allclose(grad[1], 0.0, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "omega_peri",
+    [-jnp.pi, -0.5 * jnp.pi, 0.0, 0.5 * jnp.pi, jnp.pi, 1.5 * jnp.pi],
+)
+def test_keplerian_boundary_angles_and_circular_limit(omega_peri):
+    t = jnp.linspace(-5.0, 5.0, 25)
+    central = Central(mass=1.0, radius=1.0)
+
+    circ = System(central).add_body(period=6.27, time_transit=0.3, impact_param=0.4)
+    ecc0 = System(central).add_body(
+        period=6.27,
+        time_transit=0.3,
+        impact_param=0.4,
+        eccentricity=0.0,
+        omega_peri=omega_peri,
+    )
+    for c_coord, e_coord in zip(
+        circ.relative_position(t), ecc0.relative_position(t), strict=True
+    ):
+        assert_allclose(c_coord, e_coord, atol={jnp.float32: 5e-5, jnp.float64: 1e-12})
+    assert_allclose(
+        circ.radial_velocity(t),
+        ecc0.radial_velocity(t),
+        atol={jnp.float32: 5e-6, jnp.float64: 1e-12},
+    )
+
+    ecc = (
+        System(central)
+        .add_body(
+            period=6.27,
+            time_transit=0.3,
+            impact_param=0.4,
+            eccentricity=0.3,
+            omega_peri=omega_peri,
+        )
+        .bodies[0]
+    )
+    x, y, z = ecc.relative_position(ecc.time_transit)
+    assert_allclose(jnp.sqrt(x**2 + y**2) / central.radius, ecc.impact_param)
+    assert z > 0
